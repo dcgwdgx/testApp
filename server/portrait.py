@@ -64,7 +64,6 @@ def validate(payload):
         "prompt": f"Create a single pet portrait. Preserve the pet's face, coloring and markings. {style}. Apply the artistic style at {strength:.0%} intensity. No text.",
         "image": ["data:image/jpeg;base64," + payload["imageBase64"]],
         "size": "2k", "response_format": "b64_json", "watermark": False,
-        "sequential_image_generation": "disabled",
     }
 
 
