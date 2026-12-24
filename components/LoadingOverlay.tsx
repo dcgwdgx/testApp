@@ -10,14 +10,15 @@ interface Props {
 const STATUS_TEXT: Record<string, string> = {
   starting: 'Preparing your photo...',
   processing: 'The artist is painting...',
-  succeeded: 'Done!',
+  retrying: 'The service is busy. Retrying shortly…',
+  saving: 'Saving your portrait…',
 };
 
 export default function LoadingOverlay({ visible, status, onCancel }: Props) {
   if (!visible) return null;
 
   return (
-    <Modal transparent visible={visible} animationType="fade">
+    <Modal transparent visible={visible} animationType="fade" onRequestClose={() => onCancel?.()}>
       <View style={styles.backdrop}>
         <View style={styles.card} accessibilityRole="alert" accessibilityLabel="Generating portrait">
           <ActivityIndicator size="large" color={Colors.primary} />

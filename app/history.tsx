@@ -1,106 +1,125 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import {
-  StyleSheet, View, Text, Image, TouchableOpacity, FlatList, Alert,
+  StyleSheet, View, Text, Image, TouchableOpacity, FlatList, Alert, ActivityIndicator,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { loadHistory, deleteFromHistory, clearHistory, type HistoryEntry } from '../lib/history';
-import { setCachedImage } from '../lib/cache';
-import { setCachedPhoto } from '../lib/photoCache';
+import { loadHistory, openPortrait, deleteFromHistory, clearHistory, type HistoryEntry } from '../lib/history';
+import { setResult } from '../lib/cache';
 import { Colors, FontSize, Spacing, Radius } from '../lib/theme';
 import { trackEvent } from '../lib/analytics';
 
 export default function HistoryScreen() {
   const router = useRouter();
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [opening, setOpening] = useState<string>();
+  const focused = useRef(false);
+  const busy = useRef(false);
 
   const refresh = useCallback(async () => {
-    setEntries(await loadHistory());
+    try {
+      setEntries(await loadHistory());
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      void trackEvent('history_open', { source: 'screen' });
-      refresh();
-    }, [refresh]),
-  );
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    void trackEvent('history_open', { source: 'screen' });
+    void refresh();
+    return () => { focused.current = false; };
+  }, [refresh]));
 
-  const handleView = (entry: HistoryEntry) => {
-    setCachedImage(entry.resultBase64);
-    // Extract raw base64 from data URI for re-generation
-    const rawBase64 = entry.originalBase64.replace(/^data:image\/\w+;base64,/, '');
-    setCachedPhoto({ uri: entry.originalBase64, base64: rawBase64 });
-    router.push({ pathname: '/result', params: { style: entry.styleId } });
+  const handleView = async (entry: HistoryEntry) => {
+    if (busy.current) return;
+    busy.current = true;
+    setOpening(entry.id);
+    try {
+      const portrait = await openPortrait(entry.id);
+      if (!focused.current) return;
+      setResult({ ...portrait, fromHistory: true });
+      router.push('/result');
+    } catch {
+      if (focused.current) Alert.alert('Portrait unavailable', 'The image could not be opened on this device.');
+    } finally {
+      setOpening(undefined);
+      busy.current = false;
+    }
   };
 
-  const handleDelete = (id: string) => {
-    Alert.alert('Delete', 'Remove this from history?', [
+  const confirmDelete = (id?: string) => {
+    Alert.alert(id ? 'Delete portrait?' : 'Clear history?', id
+      ? 'Remove this photo and portrait from history?'
+      : 'Remove all photos and portraits from history? Saved gallery copies will stay.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          await deleteFromHistory(id);
-          refresh();
+          try {
+            if (id) await deleteFromHistory(id);
+            else await clearHistory();
+          } catch {
+            Alert.alert('Could not delete', 'Please try again.');
+          }
+          await refresh();
         },
       },
     ]);
   };
 
-  const handleClearAll = () => {
-    Alert.alert('Clear All', 'Delete all history?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Clear',
-        style: 'destructive',
-        onPress: async () => {
-          await clearHistory();
-          refresh();
-        },
-      },
-    ]);
-  };
+  if (loading) return <ActivityIndicator style={styles.empty} color={Colors.primary} />;
 
   return (
     <FlatList
-      data={entries}
+      data={failed ? [] : entries}
       keyExtractor={(e) => e.id}
       contentContainerStyle={styles.list}
       ListEmptyComponent={
         <View style={styles.empty}>
-          <Text style={styles.emptyEmoji}>📭</Text>
-          <Text style={styles.emptyTitle}>No history yet</Text>
-          <Text style={styles.emptySubtitle}>Generated portraits will appear here</Text>
+          <Text style={styles.emptyTitle}>{failed ? 'Could not load history' : 'Your gallery is waiting'}</Text>
+          <Text style={styles.emptySubtitle}>{failed ? 'Your device may be low on storage.' : 'Your last 10 portraits will appear here.'}</Text>
+          <TouchableOpacity accessibilityRole="button" style={styles.clearBtn}
+            onPress={() => failed ? void refresh() : router.dismissTo('/generate')}>
+            <Text style={styles.styleLabel}>{failed ? 'Try again' : 'Create a portrait'}</Text>
+          </TouchableOpacity>
         </View>
       }
-      ListHeaderComponent={
-        entries.length > 0 ? (
-          <TouchableOpacity style={styles.clearBtn} onPress={handleClearAll}>
-            <Text style={styles.clearText}>Clear All</Text>
-          </TouchableOpacity>
-        ) : null
-      }
-      renderItem={({ item }) => (
-        <TouchableOpacity
-          style={styles.card}
-          activeOpacity={0.8}
-          onPress={() => handleView(item)}
-          onLongPress={() => handleDelete(item.id)}
-          accessibilityRole="button"
-          accessibilityLabel={`View ${item.styleLabel} portrait from ${new Date(item.timestamp).toLocaleDateString()}`}
-        >
-          <Image source={{ uri: item.resultBase64 }} style={styles.thumb} resizeMode="cover" />
-          <View style={styles.info}>
-            <Text style={styles.styleLabel}>{item.styleLabel}</Text>
-            <Text style={styles.date}>
-              {new Date(item.timestamp).toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-            </Text>
-          </View>
+      ListHeaderComponent={entries.length || failed ? (
+        <TouchableOpacity accessibilityRole="button" style={styles.clearBtn} onPress={() => confirmDelete()}>
+          <Text style={styles.clearText}>Clear All</Text>
         </TouchableOpacity>
+      ) : null}
+      renderItem={({ item }) => (
+        <View style={styles.card}>
+          <TouchableOpacity
+            style={styles.open}
+            disabled={!!opening}
+            onPress={() => handleView(item)}
+            onLongPress={() => confirmDelete(item.id)}
+            accessibilityRole="button"
+            accessibilityLabel={`View ${item.styleLabel} portrait from ${new Date(item.timestamp).toLocaleDateString()}`}
+          >
+            <Image source={{ uri: item.thumbnail }} style={styles.thumb} resizeMode="cover" />
+            <View style={styles.info}>
+              <Text style={styles.styleLabel}>{item.styleLabel}</Text>
+              <Text style={styles.date}>{new Date(item.timestamp).toLocaleDateString('en-US', {
+                month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+              })}</Text>
+            </View>
+          </TouchableOpacity>
+          {opening === item.id ? <ActivityIndicator /> : (
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Delete ${item.styleLabel}`}
+              disabled={!!opening} onPress={() => confirmDelete(item.id)} style={styles.delete}>
+              <Text style={styles.clearText}>Delete</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       )}
     />
   );
@@ -130,7 +149,7 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
   },
   clearBtn: {
-    alignSelf: 'flex-end',
+    minHeight: 44, justifyContent: 'center',
     paddingVertical: Spacing.sm,
     paddingHorizontal: Spacing.md,
     marginBottom: Spacing.md,
@@ -140,6 +159,8 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     fontWeight: '600',
   },
+  open: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
+  delete: { minHeight: 44, justifyContent: 'center' },
   card: {
     flexDirection: 'row',
     backgroundColor: Colors.surface,

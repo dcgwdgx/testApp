@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { StyleSheet, View, Text, TouchableOpacity, Modal, ActivityIndicator, Alert } from 'react-native';
-import * as Haptics from 'expo-haptics';
-import { getDisplayTiers, purchaseTier, type Tier } from '../lib/purchases';
+import { StyleSheet, View, Text, TouchableOpacity, Modal, ActivityIndicator, Platform, ScrollView } from 'react-native';
+import { currentPurchase, loadPrices, purchaseTier, subscribePurchases, TIERS } from '../lib/purchases';
 import { Colors, FontSize, Spacing, Radius } from '../lib/theme';
 
 interface Props {
@@ -10,122 +9,92 @@ interface Props {
 }
 
 export default function Paywall({ visible, onClose }: Props) {
-  const [buying, setBuying] = useState<string | null>(null);
-  const [tiers, setTiers] = useState<Tier[]>(getDisplayTiers());
+  const [buying, setBuying] = useState<string>();
+  const [prices, setPrices] = useState<Record<string, string> | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (visible) setTiers(getDisplayTiers());
-  }, [visible]);
-
-  const handlePurchase = async (tierId: string) => {
-    setBuying(tierId);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    const { ok, message } = await purchaseTier(tierId);
-    if (ok) {
-      setTimeout(() => setBuying(null), 10_000);
-    } else {
-      setBuying(null);
-      Alert.alert('Purchase Failed', message || 'Please try again.');
-    }
-  };
+    if (!visible || Platform.OS === 'web') return;
+    let active = true;
+    setBuying(currentPurchase());
+    setPrices(null);
+    void loadPrices().then(value => {
+      if (active) setPrices(value);
+    }).catch(() => {
+      if (active) setPrices({});
+    });
+    const stop = subscribePurchases(outcome => {
+      setBuying(currentPurchase());
+      if (outcome === 'credited') onClose();
+    });
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [visible, attempt, onClose]);
 
   return (
-    <Modal visible={visible} animationType="fade" transparent statusBarTranslucent>
+    <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <Text style={styles.emoji}>✨</Text>
-          <Text style={styles.title}>Create More Keepsakes</Text>
-          <Text style={styles.subtitle}>
-            Your free preview is complete. Choose a one-time portrait pack.
-          </Text>
-
-          <View style={styles.tiers}>
-            {tiers.map((tier) => (
-              <TouchableOpacity
-                key={tier.id}
-                style={styles.tier}
-                onPress={() => handlePurchase(tier.id)}
-                disabled={buying !== null}
-                activeOpacity={0.8}
-              >
-                {tier.badge ? (
-                  <View style={styles.badge}><Text style={styles.badgeText}>{tier.badge}</Text></View>
-                ) : null}
-                <View style={styles.tierLeft}>
-                  <Text style={styles.tierLabel}>{tier.label}</Text>
-                  <Text style={styles.tierCredits}>🎨 {tier.credits} portraits</Text>
-                </View>
-                <View>
-                  {buying === tier.id ? (
-                    <ActivityIndicator color={Colors.primary} />
-                  ) : (
-                    <Text style={styles.tierPrice}>{tier.price}</Text>
-                  )}
-                </View>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          <Text style={styles.note}>No subscription. Credits never expire.</Text>
-          <TouchableOpacity style={styles.closeBtn} onPress={onClose} disabled={buying !== null}>
-            <Text style={styles.closeText}>Maybe Later</Text>
+        <ScrollView style={styles.card} contentContainerStyle={styles.content}>
+          <Text style={styles.title}>Portrait packs</Text>
+          {Platform.OS === 'web' ? (
+            <Text style={styles.note}>Purchases are available in the iOS and Android apps.</Text>
+          ) : (
+            <>
+              <Text style={styles.note}>One-time purchase · No subscription</Text>
+              {prices === null ? <ActivityIndicator color={Colors.primary} /> : (
+                TIERS.map(tier => (
+                  <TouchableOpacity
+                    key={tier.id}
+                    style={[styles.tier, !prices[tier.id] && styles.unavailable]}
+                    onPress={() => {
+                      if (currentPurchase()) return;
+                      setBuying(tier.id);
+                      void purchaseTier(tier.id);
+                    }}
+                    disabled={!!buying || !prices[tier.id]}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.tierLabel}>{tier.credits} portraits</Text>
+                    {buying === tier.id
+                      ? <ActivityIndicator color={Colors.primary} />
+                      : <Text style={styles.price}>{prices[tier.id] || 'Unavailable'}</Text>}
+                  </TouchableOpacity>
+                ))
+              )}
+              {prices && TIERS.some(tier => !prices[tier.id]) && !buying && (
+                <TouchableOpacity accessibilityRole="button" onPress={() => setAttempt(n => n + 1)} style={styles.action}>
+                  <Text style={styles.price}>Retry store connection</Text>
+                </TouchableOpacity>
+              )}
+              <Text style={styles.note}>{buying
+                ? 'Waiting for the store. You can close this window while your order is processed.'
+                : 'Credits stay on this device. Uninstalling the app or clearing its data removes unused credits.'}</Text>
+            </>
+          )}
+          <TouchableOpacity style={styles.action} onPress={onClose} accessibilityRole="button">
+            <Text style={styles.tierLabel}>Close</Text>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: Spacing.xxl,
-  },
-  card: {
-    backgroundColor: Colors.background,
-    borderRadius: Radius.xl,
-    padding: Spacing.xxl,
-    alignItems: 'center',
-    width: '100%',
-    maxWidth: 360,
-  },
-  emoji: { fontSize: 44, marginBottom: Spacing.sm },
-  title: { fontSize: FontSize.xxl, fontWeight: '800', color: Colors.text, marginBottom: Spacing.xs },
-  subtitle: {
-    fontSize: FontSize.sm,
-    lineHeight: 19,
-    color: Colors.textMuted,
-    marginBottom: Spacing.xl,
-    textAlign: 'center',
-  },
-  tiers: { alignSelf: 'stretch', gap: Spacing.md, marginBottom: Spacing.md },
+  backdrop: { flex: 1, backgroundColor: 'rgba(32,22,18,0.55)', justifyContent: 'center', alignItems: 'center', padding: Spacing.xl },
+  card: { flexGrow: 0, maxHeight: '90%', backgroundColor: Colors.background, borderRadius: Radius.xl, width: '100%', maxWidth: 390 },
+  content: { padding: Spacing.xl, gap: Spacing.md },
+  title: { fontSize: FontSize.xxl, fontWeight: '800', color: Colors.text, textAlign: 'center' },
+  note: { fontSize: FontSize.sm, lineHeight: 19, color: Colors.textMuted, textAlign: 'center' },
   tier: {
-    position: 'relative',
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: Colors.border,
-    borderRadius: Radius.lg,
-    padding: Spacing.lg,
+    flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: Spacing.sm,
+    alignItems: 'center', borderWidth: 1, borderColor: Colors.border, borderRadius: Radius.lg,
+    padding: Spacing.lg, backgroundColor: Colors.surface,
   },
-  badge: {
-    position: 'absolute',
-    top: -9,
-    right: 12,
-    backgroundColor: Colors.primary,
-    borderRadius: Radius.full,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 3,
-  },
-  badgeText: { color: Colors.background, fontSize: 10, fontWeight: '800' },
-  tierLeft: { flex: 1, gap: Spacing.xs },
-  tierLabel: { fontSize: FontSize.lg, fontWeight: '700', color: Colors.text },
-  tierCredits: { fontSize: FontSize.sm, color: Colors.textSecondary },
-  tierPrice: { fontSize: FontSize.xl, fontWeight: '800', color: Colors.primary },
-  note: { fontSize: FontSize.xs, color: Colors.textMuted, marginBottom: Spacing.lg },
-  closeBtn: { paddingVertical: Spacing.sm },
-  closeText: { fontSize: FontSize.sm, color: Colors.textMuted },
+  unavailable: { opacity: 0.65 },
+  tierLabel: { fontSize: FontSize.md, fontWeight: '600', color: Colors.text },
+  price: { fontSize: FontSize.md, fontWeight: '700', color: Colors.primary },
+  action: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,47 +1,56 @@
-import { useEffect } from 'react';
-import { StyleSheet, ScrollView, View, ActivityIndicator } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { StyleSheet, ScrollView, Text } from 'react-native';
+import { useRouter } from 'expo-router';
 import ResultView from '../components/ResultView';
-import { getCachedImage, getCachedOriginalUri } from '../lib/cache';
-import { getCachedPhoto } from '../lib/photoCache';
+import { getResult, releaseResult } from '../lib/cache';
+import { editPhoto } from '../lib/photoCache';
 import { Colors, Spacing } from '../lib/theme';
 import { trackEvent } from '../lib/analytics';
 
 export default function ResultScreen() {
   const router = useRouter();
-  const imageUrl = getCachedImage();
-  const originalUri = getCachedOriginalUri() ?? getCachedPhoto()?.uri ?? '';
+  const [portrait] = useState(getResult);
 
   useEffect(() => {
-    if (!imageUrl) {
+    if (!portrait) {
       router.replace('/generate');
-    } else {
-      void trackEvent('result_viewed');
+      return;
     }
-  }, [imageUrl, router]);
+    releaseResult(portrait);
+    void trackEvent('result_viewed');
+  }, [portrait, router]);
 
-  if (!imageUrl) {
-    return (
-      <View style={styles.loading}>
-        <ActivityIndicator size="large" color={Colors.primary} />
-      </View>
-    );
-  }
+  if (!portrait) return null;
+
+  const create = (original: string | null) => {
+    editPhoto(original);
+    router.dismissTo('/generate');
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+      {portrait.historyFailed && (
+        <Text accessibilityRole="alert" style={styles.warning}>
+          History could not be saved. Save this portrait to your gallery before leaving.
+        </Text>
+      )}
+      {portrait.balanceFailed && (
+        <Text accessibilityRole="alert" style={styles.warning}>
+          Your balance could not be updated. Save your portrait and check your device storage.
+        </Text>
+      )}
       <ResultView
-        imageUrl={imageUrl}
-        originalUri={originalUri}
-        onRetry={() => router.back()}
-        onNewStyle={() => router.back()}
-        onViewHistory={() => router.push('/history')}
+        imageUrl={portrait.resultBase64}
+        originalUri={portrait.originalBase64}
+        onRetry={() => create(null)}
+        onNewStyle={() => create(portrait.originalBase64)}
+        onViewHistory={() => portrait.fromHistory ? router.back() : router.push('/history')}
       />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: Spacing.xxl - 4, paddingBottom: 60 },
-  loading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  container: { padding: Spacing.xl, paddingBottom: 60, maxWidth: 600, width: '100%', alignSelf: 'center' },
+  warning: { color: Colors.error, paddingBottom: Spacing.md },
 });

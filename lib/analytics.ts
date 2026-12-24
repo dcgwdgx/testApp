@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createQueue } from './serial';
 
 export type AnalyticsEvent =
   | 'app_open'
@@ -27,19 +28,18 @@ interface QueuedEvent {
 const QUEUE_KEY = '@analytics_queue_v1';
 const sessionId = Constants.sessionId || `session_${Date.now()}`;
 
-async function readQueue(): Promise<QueuedEvent[]> {
-  try {
-    return JSON.parse((await AsyncStorage.getItem(QUEUE_KEY)) || '[]');
-  } catch {
-    return [];
-  }
-}
+const enqueue = createQueue();
 
 export async function trackEvent(
   name: AnalyticsEvent,
   properties: Record<string, string | number | boolean> = {},
 ) {
-  const queue = await readQueue();
-  queue.push({ name, sessionId, properties });
-  await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(queue.slice(-500)));
+  // 统计只做尽力记录，不能影响到账、生成和页面跳转。
+  await enqueue(async () => {
+    const raw = await AsyncStorage.getItem(QUEUE_KEY);
+    const queue: QueuedEvent[] = JSON.parse(raw || '[]');
+    const events = Array.isArray(queue) ? queue.slice(-499) : [];
+    events.push({ name, sessionId, properties });
+    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(events));
+  }).catch(() => {});
 }

@@ -1,87 +1,63 @@
-import { StyleSheet, View, Text, TouchableOpacity, ScrollView } from 'react-native';
+import { useState } from 'react';
+import { StyleSheet, View, Text, Image, TouchableOpacity, ScrollView, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as Haptics from 'expo-haptics';
-import { FEATURED_STYLES, STYLES } from '../lib/styles';
+import { STYLES } from '../lib/styles';
 import { Colors, FontSize, Spacing, Radius } from '../lib/theme';
 import { trackEvent } from '../lib/analytics';
+import { useBalance } from '../lib/useBalance';
+
+const examples = [
+  { id: 'royal', title: 'Royal', image: require('../assets/royal.jpg') },
+  { id: 'memorial_sunrise', title: 'Memory', image: require('../assets/memorial.jpg') },
+  { id: 'christmas', title: 'Holiday', image: require('../assets/christmas.jpg') },
+];
 
 export default function LandingScreen() {
   const router = useRouter();
+  const balance = useBalance();
+  const [selected, setSelected] = useState(examples[0]);
+  const start = () => {
+    void trackEvent('landing_cta', { styleId: selected.id });
+    router.push({ pathname: '/generate', params: { style: selected.id } });
+  };
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Top bar */}
         <View style={styles.topBar}>
-          <View />
-          <TouchableOpacity
-            style={styles.historyBtn}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              void trackEvent('history_open', { source: 'home' });
-              router.push('/history');
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="View generation history"
-          >
-            <Text style={styles.historyIcon}>🕐</Text>
+          <Text style={styles.brand}>Pet Portrait AI</Text>
+          <TouchableOpacity style={styles.historyBtn} onPress={() => router.push('/history')}
+            accessibilityRole="button" accessibilityLabel="View generation history">
             <Text style={styles.historyText}>History</Text>
           </TouchableOpacity>
         </View>
 
-        <Text style={styles.hero}>Turn Their Story Into a Keepsake</Text>
-        <Text style={styles.subtitle}>
-          Create heartfelt memorials, celebration cards, and frame-worthy pet portraits from one photo.
-        </Text>
-
-        <View style={styles.badges}>
-          <View style={styles.badge}><Text style={styles.badgeText}>{STYLES.length} Designs</Text></View>
-          <View style={styles.badge}><Text style={styles.badgeText}>1 Free Preview</Text></View>
-          <View style={styles.badge}><Text style={styles.badgeText}>~60s</Text></View>
+        <Text accessibilityRole="header" style={styles.hero}>Your pet, in art.</Text>
+        <Text style={styles.subtitle}>One photo. {STYLES.length} ways to remember them.</Text>
+        <View style={styles.frame}>
+          <Image source={selected.image} style={styles.art} accessibilityLabel={`${selected.title} portrait of a golden retriever`} />
+          <View style={styles.inset}>
+            <Image source={require('../assets/original.jpg')} style={styles.original} accessibilityLabel="Original pet photo" />
+            <Text style={styles.caption}>Before</Text>
+          </View>
         </View>
-
-        <TouchableOpacity
-          style={styles.cta}
-          activeOpacity={0.8}
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-            void trackEvent('landing_cta');
-            router.push('/generate');
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Try it now — generate your pet portrait"
-        >
-          <Text style={styles.ctaText}>Try It Free</Text>
-        </TouchableOpacity>
-
-        <View style={styles.divider} />
-        <Text style={styles.sectionTitle}>Made for Meaningful Moments</Text>
-
-        <View style={styles.gallery}>
-          {FEATURED_STYLES.map((style) => (
-            <View
-              key={style.id}
-              style={[styles.galleryItem, { backgroundColor: style.color + '18' }]}
-              accessibilityLabel={`${style.label} style preview`}
-            >
-              <View style={[styles.galleryIcon, { backgroundColor: style.color + '30' }]}>
-                <Text style={styles.galleryEmoji}>{style.emoji}</Text>
-              </View>
-              <Text style={styles.galleryName}>{style.label}</Text>
-              <Text style={styles.galleryDescription}>
-                {style.description}
-              </Text>
-            </View>
+        <View style={styles.choices}>
+          {examples.map(item => (
+            <TouchableOpacity key={item.id} onPress={() => setSelected(item)} accessibilityRole="button"
+              accessibilityState={{ selected: selected === item }}
+              style={[styles.option, selected === item && styles.chosen]}>
+              <Text style={[styles.optionText, selected === item && styles.chosenText]}>{item.title}</Text>
+            </TouchableOpacity>
           ))}
         </View>
-
-        <TouchableOpacity
-          style={styles.privacyLink}
-          onPress={() => router.push('/privacy')}
-          accessibilityRole="button"
-          accessibilityLabel="View privacy policy"
-        >
+        <TouchableOpacity style={styles.cta} onPress={start} accessibilityRole="button" activeOpacity={0.85}>
+          <Text style={styles.ctaText}>{balance?.free ? 'Create my free portrait' : 'Create a portrait'}  →</Text>
+        </TouchableOpacity>
+        <Text style={styles.note}>{balance?.free ? 'No account or payment needed' :
+          balance?.credits ? `${balance.credits} credit${balance.credits === 1 ? '' : 's'} remaining` :
+          'One-time packs · No subscription'}</Text>
+        <TouchableOpacity style={styles.privacyLink} onPress={() => router.push('/privacy')} accessibilityRole="link">
           <Text style={styles.privacyText}>Privacy Policy</Text>
         </TouchableOpacity>
       </ScrollView>
@@ -91,62 +67,32 @@ export default function LandingScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: Colors.background },
-  scroll: { padding: Spacing.xxl - 4, paddingTop: Spacing.xxl },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: Spacing.xxl,
+  scroll: { paddingHorizontal: Spacing.xl, paddingTop: Spacing.sm, width: '100%', maxWidth: 500, alignSelf: 'center' },
+  topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md },
+  brand: { fontSize: FontSize.lg, fontWeight: '800', color: Colors.primary, flexShrink: 1 },
+  historyBtn: { justifyContent: 'center', paddingHorizontal: Spacing.md, minHeight: 44 },
+  historyText: { fontSize: FontSize.md, fontWeight: '600', color: Colors.text },
+  hero: {
+    fontFamily: Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia, serif' }),
+    fontSize: 38, letterSpacing: -1, fontWeight: '700', color: Colors.text,
   },
-  historyBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.xs,
-    paddingVertical: Spacing.xs,
-    paddingHorizontal: Spacing.md,
-    borderRadius: Radius.full,
-    backgroundColor: Colors.surface,
-    borderWidth: 1,
-    borderColor: Colors.border,
+  subtitle: { fontSize: FontSize.md, color: Colors.textMuted, marginTop: Spacing.xs, marginBottom: Spacing.lg },
+  frame: { width: '100%', aspectRatio: 1, borderRadius: Radius.xl, backgroundColor: Colors.surface, overflow: 'hidden' },
+  art: { width: '100%', height: '100%' },
+  inset: {
+    position: 'absolute', left: Spacing.md, bottom: Spacing.md, width: '22%', padding: 3,
+    backgroundColor: Colors.background, borderRadius: Radius.md,
   },
-  historyIcon: { fontSize: 14 },
-  historyText: { fontSize: FontSize.sm, fontWeight: '600', color: Colors.textSecondary },
-  hero: { fontSize: FontSize.hero, fontWeight: '800', color: Colors.text, lineHeight: 44, marginBottom: Spacing.md },
-  subtitle: { fontSize: FontSize.lg, color: Colors.textMuted, lineHeight: 24, marginBottom: Spacing.xl },
-  badges: { flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.xxl },
-  badge: {
-    backgroundColor: Colors.surface, borderRadius: Radius.full,
-    paddingVertical: Spacing.xs, paddingHorizontal: Spacing.md,
-    borderWidth: 1, borderColor: Colors.border,
-  },
-  badgeText: { fontSize: FontSize.xs, fontWeight: '600', color: Colors.textSecondary },
-  cta: {
-    backgroundColor: Colors.primary, borderRadius: Radius.lg,
-    paddingVertical: Spacing.lg + 2, alignItems: 'center', marginBottom: Spacing.xxxl,
-  },
-  ctaText: { color: Colors.background, fontSize: FontSize.lg, fontWeight: '700' },
-  divider: { height: 1, backgroundColor: Colors.border, marginBottom: Spacing.xxl },
-  sectionTitle: { fontSize: FontSize.xxl, fontWeight: '700', color: Colors.text, marginBottom: Spacing.lg },
-  gallery: { gap: Spacing.md },
-  galleryItem: { borderRadius: Radius.xl, padding: Spacing.xl, alignItems: 'center', gap: Spacing.sm },
-  galleryIcon: {
-    width: 64, height: 64, borderRadius: Radius.full,
-    justifyContent: 'center', alignItems: 'center', marginBottom: Spacing.xs,
-  },
-  galleryEmoji: { fontSize: 28 },
-  galleryName: { fontSize: FontSize.lg, fontWeight: '700', color: Colors.text },
-  galleryDescription: {
-    fontSize: FontSize.sm, color: Colors.textSecondary,
-    fontWeight: '500', textAlign: 'center', textTransform: 'capitalize',
-  },
-  privacyLink: {
-    marginTop: Spacing.xxl,
-    alignItems: 'center',
-    paddingVertical: Spacing.lg,
-  },
-  privacyText: {
-    fontSize: FontSize.sm,
-    color: Colors.textMuted,
-    fontWeight: '500',
-  },
+  original: { width: '100%', aspectRatio: 1, borderRadius: Radius.sm },
+  caption: { fontSize: FontSize.xs, color: Colors.text, textAlign: 'center', fontWeight: '600', marginVertical: 2 },
+  choices: { flexDirection: 'row', gap: Spacing.sm, marginVertical: Spacing.lg },
+  option: { flex: 1, minHeight: 44, borderRadius: Radius.full, borderWidth: 1, borderColor: Colors.border, justifyContent: 'center' },
+  chosen: { backgroundColor: Colors.primaryLight, borderColor: Colors.primary },
+  optionText: { color: Colors.textSecondary, fontWeight: '600', fontSize: FontSize.sm, textAlign: 'center' },
+  chosenText: { color: Colors.primary, fontWeight: '800' },
+  cta: { backgroundColor: Colors.primary, borderRadius: Radius.lg, padding: Spacing.lg, alignItems: 'center' },
+  ctaText: { color: '#FFFFFF', fontSize: FontSize.lg, fontWeight: '700', textAlign: 'center' },
+  note: { color: Colors.textSecondary, textAlign: 'center', fontSize: FontSize.sm, marginTop: Spacing.md },
+  privacyLink: { minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  privacyText: { color: Colors.textMuted, fontSize: FontSize.sm, textDecorationLine: 'underline' },
 });

@@ -1,6 +1,6 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
-import { StyleSheet, View, Text, Image, TouchableOpacity, Alert, ScrollView } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useState, useRef, useCallback } from 'react';
+import { StyleSheet, View, Text, Image, TouchableOpacity, Alert, ScrollView, ActivityIndicator } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import StylePicker from '../components/StylePicker';
 import StrengthSlider from '../components/StrengthSlider';
@@ -8,161 +8,119 @@ import LoadingOverlay from '../components/LoadingOverlay';
 import Paywall from '../components/Paywall';
 import { pickAndResizeImage } from '../components/imagePicker';
 import { generatePortrait } from '../lib/api';
-import { setCachedImage, setCachedOriginalUri } from '../lib/cache';
-import { getCachedPhoto, setCachedPhoto } from '../lib/photoCache';
+import { setResult } from '../lib/cache';
+import { takePhoto } from '../lib/photoCache';
 import { saveToHistory } from '../lib/history';
 import { STYLES, type Style } from '../lib/styles';
 import { Colors, FontSize, Spacing, Radius } from '../lib/theme';
-import {
-  initPurchases,
-  listenForPurchases,
-  canGenerate as checkCanGenerate,
-  deductCredit,
-  incrementFreeUsage,
-  getFreeGenerationsUsed,
-  getRemainingCredits,
-} from '../lib/purchases';
+import { getBalance, spendPortrait } from '../lib/wallet';
+import { useBalance } from '../lib/useBalance';
 import { trackEvent } from '../lib/analytics';
-
-const FREE_LIMIT = 1;
 
 export default function GenerateScreen() {
   const router = useRouter();
-  const [image, setImage] = useState<{ uri: string; base64: string } | null>(() => getCachedPhoto());
-  const [selectedStyle, setSelectedStyle] = useState<Style | null>(null);
+  const { style } = useLocalSearchParams<{ style?: string }>();
+  const [image, setImage] = useState<{ uri: string; base64: string } | null>(null);
+  const [selectedStyle, setSelectedStyle] = useState<Style | null>(() => STYLES.find(s => s.id === style) ?? null);
   const [strength, setStrength] = useState(0.5);
-  const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState('');
-  const abortRef = useRef<AbortController | null>(null);
+  const [picking, setPicking] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
-  const [freeUsed, setFreeUsed] = useState(0);
-  const [credits, setCredits] = useState(0);
+  const balance = useBalance();
+  const active = useRef<AbortController | null>(null);
+  const focused = useRef(false);
+  const committing = useRef(false);
+  const loading = !!status;
+  const exhausted = balance && !balance.free && balance.credits === 0;
 
-  useEffect(() => {
-    void initPurchases();
-    const unsubscribe = listenForPurchases((added) => {
-      setCredits((current) => current + added);
-      setShowPaywall(false);
-    }, (message) => {
-      Alert.alert('Purchase Pending', message);
-    });
-    void Promise.all([getFreeGenerationsUsed(), getRemainingCredits()]).then(
-      ([used, remaining]) => {
-        setFreeUsed(used);
-        setCredits(remaining);
-      },
-    );
-    return unsubscribe;
-  }, []);
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    const original = takePhoto();
+    if (original !== undefined) {
+      setImage(original ? { uri: original, base64: original.split(',')[1] } : null);
+      setSelectedStyle(null);
+      setStrength(0.5);
+    }
+    return () => {
+      focused.current = false;
+      active.current?.abort();
+    };
+  }, []));
 
-  const openPaywall = useCallback(() => {
+  const closePaywall = useCallback(() => setShowPaywall(false), []);
+  const openPaywall = () => {
     setShowPaywall(true);
-    void trackEvent('paywall_viewed', {
-      credits,
-      freeRemaining: Math.max(0, FREE_LIMIT - freeUsed),
-    });
-  }, [credits, freeUsed]);
+    void trackEvent('paywall_viewed', { credits: balance?.credits ?? 0, freeRemaining: balance?.free ? 1 : 0 });
+  };
 
-  const handlePickImage = useCallback(async () => {
+  const handlePickImage = async () => {
+    if (picking || active.current) return;
+    setPicking(true);
     try {
       const result = await pickAndResizeImage();
+      if (!result || !focused.current) return;
       setImage(result);
-      setCachedPhoto(result);
       void trackEvent('photo_selected');
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    } catch (err: any) {
-      if (err.message !== 'User cancelled') {
-        Alert.alert('Error', 'Could not pick image. Please try again.');
-      }
+    } catch {
+      Alert.alert('Unable to open photo', 'Choose another image and check your photo permissions.');
+    } finally {
+      setPicking(false);
     }
-  }, []);
+  };
 
-  const handleCancel = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setLoading(false);
-    setStatus('');
-  }, []);
+  const handleCancel = () => {
+    if (!committing.current) active.current?.abort();
+  };
 
-  const handleGenerate = useCallback(async () => {
-    if (!image || !selectedStyle || loading) return;
-
-    // Failsafe: auto-dismiss loading after 3 minutes
-    const failsafe = setTimeout(() => {
-      setLoading(false);
-      setStatus('');
-      Alert.alert('Timeout', 'Generation took too long. Please try again.');
-    }, 180_000);
-
+  const handleGenerate = async () => {
+    if (!image || !selectedStyle || active.current || picking) return;
+    // 在第一次异步读余额前加锁，防止连点产生两个计费请求。
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
+    setStatus('starting');
     try {
-      if (!(await checkCanGenerate())) {
+      const available = await getBalance();
+      if (signal.aborted) return;
+      if (!available.free && !available.credits) {
         openPaywall();
         return;
       }
+      void trackEvent('generate_started', { styleId: selectedStyle.id });
+      const resultBase64 = await generatePortrait({
+        imageBase64: image.base64, prompt: selectedStyle.prompt, strength, signal,
+      }, setStatus);
+      if (signal.aborted) return;
 
-      setLoading(true);
-      const controller = new AbortController();
-      abortRef.current = controller;
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-
-      try {
-        if (!image.base64) {
-          Alert.alert('Error', 'Image data is missing. Please re-upload your photo.');
-          return;
-        }
-
-        void trackEvent('generate_started', { styleId: selectedStyle.id });
-        const resultUrl = await generatePortrait(
-          {
-            imageBase64: image.base64,
-            prompt: selectedStyle.prompt,
-            strength,
-            signal: controller.signal,
-          },
-          setStatus,
-        );
-
-        setCachedImage(resultUrl);
-        setCachedOriginalUri(image.uri);
-
-        saveToHistory({
-          originalBase64: `data:image/jpeg;base64,${image.base64}`,
-          resultBase64: resultUrl,
-          styleId: selectedStyle.id,
-          styleLabel: selectedStyle.label,
-          prompt: selectedStyle.prompt,
-        }).catch(() => {});
-
-        const used = await getFreeGenerationsUsed();
-        if (used < FREE_LIMIT) {
-          await incrementFreeUsage();
-          setFreeUsed((current) => current + 1);
-        } else {
-          await deductCredit();
-          setCredits((current) => Math.max(0, current - 1));
-        }
-
-        void trackEvent('generate_succeeded', { styleId: selectedStyle.id });
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        router.push({ pathname: '/result', params: { style: selectedStyle.id } });
-      } catch (err: any) {
-        if (err.name === 'AbortError') return;
-        void trackEvent('generate_failed', {
-          styleId: selectedStyle.id,
-          reason: err.message || 'unknown',
-        });
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        Alert.alert('Generation Failed', err.message || 'Something went wrong. Please try again.');
-      } finally {
-        abortRef.current = null;
-        setLoading(false);
-      }
+      // 进入本地交付后停止响应取消，历史或余额异常都不能让用户丢失已生成的图片。
+      committing.current = true;
+      setStatus('saving');
+      const portrait = { originalBase64: 'data:image/jpeg;base64,' + image.base64, resultBase64 };
+      const [history, payment] = await Promise.allSettled([
+        saveToHistory({ ...portrait, styleId: selectedStyle.id, styleLabel: selectedStyle.label }),
+        spendPortrait(),
+      ]);
+      const historyFailed = history.status === 'rejected';
+      const balanceFailed = payment.status === 'rejected';
+      void trackEvent('generate_succeeded', { styleId: selectedStyle.id, historyFailed, balanceFailed });
+      if (!focused.current) return;
+      setResult({ ...portrait, historyFailed, balanceFailed });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      router.push('/result');
+    } catch (error) {
+      if (signal.aborted) return;
+      void trackEvent('generate_failed', { styleId: selectedStyle.id });
+      Alert.alert('Generation failed', (error instanceof Error ? error.message : 'Please try again.') + ' No credit was used.');
     } finally {
-      clearTimeout(failsafe);
+      committing.current = false;
+      active.current = null;
+      setStatus('');
     }
-  }, [image, selectedStyle, strength, loading, router, openPaywall]);
+  };
 
-  const canGenerate = image && selectedStyle && !loading;
+  const canGenerate = !!image && !!selectedStyle && !loading && !picking;
+  const action = !selectedStyle ? 'Choose a design first' : exhausted
+    ? 'View portrait packs' : `Create · ${selectedStyle.label}`;
 
   return (
     <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
@@ -170,13 +128,14 @@ export default function GenerateScreen() {
         <TouchableOpacity
           style={styles.pickerArea}
           onPress={handlePickImage}
+          disabled={loading || picking}
           activeOpacity={0.7}
           accessibilityRole="button"
           accessibilityLabel="Upload pet photo from gallery"
         >
-          <Text style={styles.pickerEmoji}>📸</Text>
-          <Text style={styles.pickerTitle}>Upload Your Pet Photo</Text>
-          <Text style={styles.pickerSubtitle}>Tap to choose from gallery</Text>
+          {picking ? <ActivityIndicator color={Colors.primary} /> : <Text style={styles.pickerEmoji}>＋</Text>}
+          <Text style={styles.pickerTitle}>Choose a pet photo</Text>
+          <Text style={styles.pickerSubtitle}>A clear, well-lit face works best</Text>
         </TouchableOpacity>
       ) : (
         <View>
@@ -189,10 +148,11 @@ export default function GenerateScreen() {
           <TouchableOpacity
             style={styles.changeBtn}
             onPress={handlePickImage}
+            disabled={loading || picking}
             accessibilityRole="button"
             accessibilityLabel="Change photo"
           >
-            <Text style={styles.changeText}>Change Photo</Text>
+            <Text style={styles.changeText}>{picking ? 'Preparing…' : 'Change photo'}</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -203,7 +163,7 @@ export default function GenerateScreen() {
         onSelect={(s) => {
           setSelectedStyle(s);
           void trackEvent('style_selected', { styleId: s.id, category: s.category });
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         }}
         disabled={loading}
       />
@@ -212,60 +172,46 @@ export default function GenerateScreen() {
         <StrengthSlider value={strength} onChange={setStrength} disabled={loading} />
       )}
 
-      {image && credits === 0 && freeUsed < FREE_LIMIT && (
-        <Text style={styles.freeCount}>
-          Your first preview is free
-        </Text>
-      )}
-      {image && credits > 0 && (
-        <Text style={styles.freeCount}>
-          {credits} generation{credits !== 1 ? 's' : ''} remaining
-        </Text>
-      )}
-
       {image && (
-        <TouchableOpacity
-          style={[styles.generateBtn, !selectedStyle && styles.generateBtnDisabled]}
-          onPress={handleGenerate}
-          disabled={!canGenerate}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel={selectedStyle ? `Generate ${selectedStyle.label} portrait` : 'Pick a style first'}
-        >
-          {selectedStyle ? (
-            <Text style={styles.generateText}>
-              Generate {selectedStyle.emoji} {selectedStyle.label} Portrait
-            </Text>
-          ) : (
-            <Text style={styles.generateTextDisabled}>Pick a style to continue</Text>
+        <>
+          {balance && <Text style={styles.freeCount}>{balance.free ? 'Your first portrait is free' :
+            exhausted ? 'No credits left · Choose a pack to continue' :
+            `${balance.credits} credits left · 1 credit per portrait`}</Text>}
+          <TouchableOpacity
+            style={[styles.generateBtn, !canGenerate && styles.generateBtnDisabled]}
+            onPress={exhausted ? openPaywall : handleGenerate}
+            disabled={!canGenerate}
+            accessibilityRole="button"
+          >
+            <Text style={canGenerate ? styles.generateText : styles.generateTextDisabled}>{action}</Text>
+          </TouchableOpacity>
+          <Text style={styles.freeCount}>Creating a portrait sends this photo to Volcengine for AI processing.</Text>
+          {!exhausted && (
+            <TouchableOpacity accessibilityRole="button" style={styles.creditsLink} onPress={openPaywall}>
+              <Text style={styles.creditsLinkText}>Get portrait packs</Text>
+            </TouchableOpacity>
           )}
-        </TouchableOpacity>
+        </>
       )}
 
-      {image && (
-        <TouchableOpacity style={styles.creditsLink} onPress={openPaywall}>
-          <Text style={styles.creditsLinkText}>Get portrait packs</Text>
-        </TouchableOpacity>
-      )}
-
-      <LoadingOverlay visible={loading} status={status} onCancel={handleCancel} />
-      <Paywall visible={showPaywall} onClose={() => setShowPaywall(false)} />
+      <LoadingOverlay visible={loading} status={status} onCancel={status === 'saving' ? undefined : handleCancel} />
+      <Paywall visible={showPaywall} onClose={closePaywall} />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: Spacing.xxl - 4, paddingBottom: 60 },
+  container: { padding: Spacing.xl, paddingBottom: 60, maxWidth: 560, width: '100%', alignSelf: 'center' },
   pickerArea: {
     borderWidth: 2, borderColor: Colors.border, borderStyle: 'dashed',
-    borderRadius: Radius.xl, aspectRatio: 1,
+    borderRadius: Radius.xl, height: 210,
     justifyContent: 'center', alignItems: 'center',
     backgroundColor: Colors.surface, gap: Spacing.sm,
   },
-  pickerEmoji: { fontSize: 48 },
+  pickerEmoji: { fontSize: 44, color: Colors.primary },
   pickerTitle: { fontSize: FontSize.lg, fontWeight: '600', color: Colors.text },
   pickerSubtitle: { fontSize: FontSize.sm + 1, color: Colors.textMuted },
-  preview: { width: '100%', aspectRatio: 1, borderRadius: Radius.xl },
+  preview: { width: '100%', maxWidth: 280, alignSelf: 'center', aspectRatio: 1, borderRadius: Radius.xl },
   changeBtn: { marginTop: 10, alignSelf: 'center', paddingVertical: Spacing.sm, paddingHorizontal: Spacing.lg },
   changeText: { color: Colors.primary, fontSize: FontSize.sm + 1, fontWeight: '600' },
   generateBtn: {
@@ -273,8 +219,8 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.lg + 2, alignItems: 'center', marginTop: Spacing.sm,
   },
   freeCount: { fontSize: FontSize.sm, color: Colors.textMuted, textAlign: 'center', marginTop: Spacing.sm },
-  creditsLink: { alignItems: 'center', marginTop: Spacing.lg },
-  creditsLinkText: { fontSize: FontSize.sm, color: Colors.textMuted },
+  creditsLink: { minHeight: 44, justifyContent: 'center', alignItems: 'center', marginTop: Spacing.lg },
+  creditsLinkText: { fontSize: FontSize.md, color: Colors.primary },
   generateBtnDisabled: { backgroundColor: Colors.border },
   generateText: { color: Colors.background, fontSize: FontSize.lg, fontWeight: '700' },
   generateTextDisabled: { color: Colors.textMuted, fontSize: FontSize.lg, fontWeight: '600' },

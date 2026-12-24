@@ -1,14 +1,12 @@
-interface CachedPhoto {
-  uri: string;
-  base64: string;
+// 仅在结果页明确选择再创作时，通知重新聚焦的生成页更换草稿。
+let next: string | null | undefined;
+
+export function editPhoto(original: string | null) {
+  next = original;
 }
 
-let cachedPhoto: CachedPhoto | null = null;
-
-export function setCachedPhoto(photo: CachedPhoto) {
-  cachedPhoto = photo;
-}
-
-export function getCachedPhoto(): CachedPhoto | null {
-  return cachedPhoto;
+export function takePhoto() {
+  const value = next;
+  next = undefined;
+  return value;
 }
