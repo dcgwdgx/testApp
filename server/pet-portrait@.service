@@ -1,0 +1,25 @@
+[Unit]
+Description=Pet Portrait AI (%i)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/pet-portrait/%i
+ExecStart=/usr/bin/python3 -m uvicorn portrait:app --host 127.0.0.1 --port %i --no-access-log --no-proxy-headers --limit-concurrency 8
+EnvironmentFile=/etc/pet-portrait/%i.env
+DynamicUser=yes
+StateDirectory=pet-portrait-%i
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitCORE=0
+MemoryMax=256M
+CPUQuota=60%
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

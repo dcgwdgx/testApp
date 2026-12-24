@@ -1,12 +1,10 @@
-import { ARK_API_KEY } from './config';
-
-const API_URL = 'https://ark.cn-beijing.volces.com/api/v3/images/generations';
+const API_URL = 'https://ai-api.slxing.com/pet-portrait/v1/generate';
 const TIMEOUT_MS = 120_000;
 const MAX_RETRIES = 2;
 
 interface GenerateParams {
   imageBase64: string;
-  prompt: string;
+  styleId: string;
   strength: number;
   signal?: AbortSignal;
 }
@@ -22,22 +20,13 @@ function cancelled() {
   return Object.assign(new Error('Cancelled'), { name: 'AbortError' });
 }
 
-async function fetchOnce({ imageBase64, prompt, strength, signal }: GenerateParams): Promise<string> {
+async function fetchOnce({ imageBase64, styleId, strength, signal }: GenerateParams): Promise<string> {
   const response = await fetch(API_URL, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${ARK_API_KEY}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      model: 'doubao-seedream-5-0-lite-260128',
-      prompt,
-      image: [`data:image/jpeg;base64,${imageBase64}`],
-      size: '2k',
-      response_format: 'b64_json',
-      watermark: false,
-      sample_strength: strength,
-    }),
+    body: JSON.stringify({ imageBase64, styleId, strength }),
     signal,
   });
   // 只对明确的繁忙响应重试。网络中断时无法确定服务端是否已生成，避免重复计费。
@@ -66,9 +55,6 @@ export async function generatePortrait(
   onProgress?: (status: string) => void,
 ): Promise<string> {
   if (params.signal?.aborted) throw cancelled();
-  if (!ARK_API_KEY || ARK_API_KEY === 'YOUR_ARK_API_KEY_HERE') {
-    throw new Error('Image generation is not configured. Please contact support.');
-  }
   const controller = new AbortController();
   const { signal } = controller;
   let delay: ReturnType<typeof setTimeout> | undefined;

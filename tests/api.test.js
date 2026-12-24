@@ -1,8 +1,13 @@
 import { generatePortrait } from '../lib/api';
 
-const params = { imageBase64: 'photo', prompt: 'royal', strength: 0.5 };
+const params = { imageBase64: 'photo', styleId: 'royal', strength: 0.5 };
 const originalFetch = global.fetch;
 const ok = { ok: true, json: async () => ({ data: [{ b64_json: 'portrait' }] }) };
+
+test('手机端所有风格与服务端允许的风格一致', () => {
+  const { STYLES } = require('../lib/styles');
+  expect(STYLES.map(item => item.id).sort()).toEqual(Object.keys(require('../server/styles.json')).sort());
+});
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -17,6 +22,11 @@ test('成功响应只生成一次并清除定时器', async () => {
   fetch.mockResolvedValue(ok);
   await expect(generatePortrait(params)).resolves.toBe('data:image/jpeg;base64,portrait');
   expect(fetch).toHaveBeenCalledTimes(1);
+  const [url, options] = fetch.mock.calls[0];
+  expect(url).toBe('https://ai-api.slxing.com/pet-portrait/v1/generate');
+  expect(options.headers).toEqual({ 'Content-Type': 'application/json' });
+  expect(JSON.parse(options.body)).toEqual(params);
+  expect(require('../app.config.js').expo.extra).not.toHaveProperty('arkApiKey');
   expect(jest.getTimerCount()).toBe(0);
 });
 

@@ -5,7 +5,7 @@ export default function PrivacyScreen() {
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>Privacy Policy</Text>
-      <Text style={styles.date}>Last updated: July 27, 2026</Text>
+      <Text style={styles.date}>Last updated: December 24, 2026</Text>
 
       <Text style={styles.section}>1. Information We Collect</Text>
       <Text style={styles.text}>
@@ -17,7 +17,9 @@ export default function PrivacyScreen() {
       <Text style={styles.section}>2. How We Use Your Photos</Text>
       <Text style={styles.text}>
         Your uploaded pet photos are used exclusively to generate AI-powered artistic
-        portraits. Images are sent directly to Volcengine for processing. Generated
+        portraits. Our server forwards photos to Volcengine for processing without saving
+        photos or results to disk. We use your IP address in memory for short-term rate
+        limits and keep an aggregate daily request count. Generated
         portraits and history are saved locally on your device.
       </Text>
 

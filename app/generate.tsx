@@ -88,7 +88,7 @@ export default function GenerateScreen() {
       }
       void trackEvent('generate_started', { styleId: selectedStyle.id });
       const resultBase64 = await generatePortrait({
-        imageBase64: image.base64, prompt: selectedStyle.prompt, strength, signal,
+        imageBase64: image.base64, styleId: selectedStyle.id, strength, signal,
       }, setStatus);
       if (signal.aborted) return;
 
@@ -185,7 +185,7 @@ export default function GenerateScreen() {
           >
             <Text style={canGenerate ? styles.generateText : styles.generateTextDisabled}>{action}</Text>
           </TouchableOpacity>
-          <Text style={styles.freeCount}>Creating a portrait sends this photo to Volcengine for AI processing.</Text>
+          <Text style={styles.freeCount}>Creating a portrait sends your photo through our server to Volcengine for AI processing.</Text>
           {!exhausted && (
             <TouchableOpacity accessibilityRole="button" style={styles.creditsLink} onPress={openPaywall}>
               <Text style={styles.creditsLinkText}>Get portrait packs</Text>

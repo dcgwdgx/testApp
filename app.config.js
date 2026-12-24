@@ -1,7 +1,3 @@
-// For local dev: create a .env file with ARK_API_KEY=your_key
-// For production: EAS Build will use EAS Secrets
-const ARK_API_KEY = process.env.ARK_API_KEY || 'YOUR_ARK_API_KEY_HERE';
-
 module.exports = {
   expo: {
     name: 'Pet Portrait AI',
@@ -66,7 +62,6 @@ module.exports = {
       ],
     ],
     extra: {
-      arkApiKey: ARK_API_KEY,
       eas: {
         projectId: '6d571e25-fac4-4864-9e9c-cf2d93448e98',
       },
