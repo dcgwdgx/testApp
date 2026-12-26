@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
-import { StyleSheet, View, Text, Image, TouchableOpacity, Alert, ScrollView, ActivityIndicator } from 'react-native';
+import { StyleSheet, View, Text, Image, TouchableOpacity, Alert, ScrollView, ActivityIndicator, Modal } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import StylePicker from '../components/StylePicker';
@@ -26,10 +26,13 @@ export default function GenerateScreen() {
   const [status, setStatus] = useState('');
   const [picking, setPicking] = useState(false);
   const [showPaywall, setShowPaywall] = useState(false);
+  const [consentVisible, setConsentVisible] = useState(false);
   const balance = useBalance();
   const active = useRef<AbortController | null>(null);
   const focused = useRef(false);
   const committing = useRef(false);
+  // Consent is bound to the selected photo and parameters, and is consumed once.
+  const pendingConsent = useRef<{ image: NonNullable<typeof image>; styleId: string; strength: number } | null>(null);
   const loading = !!status;
   const exhausted = balance && !balance.free && balance.credits === 0;
 
@@ -43,6 +46,8 @@ export default function GenerateScreen() {
     }
     return () => {
       focused.current = false;
+      pendingConsent.current = null;
+      setConsentVisible(false);
       active.current?.abort();
     };
   }, []));
@@ -54,7 +59,7 @@ export default function GenerateScreen() {
   };
 
   const handlePickImage = async () => {
-    if (picking || active.current) return;
+    if (picking || active.current || pendingConsent.current) return;
     setPicking(true);
     try {
       const result = await pickAndResizeImage();
@@ -73,7 +78,7 @@ export default function GenerateScreen() {
   };
 
   const handleGenerate = async () => {
-    if (!image || !selectedStyle || active.current || picking) return;
+    if (!focused.current || !image || !selectedStyle || active.current || picking) return;
     // 在第一次异步读余额前加锁，防止连点产生两个计费请求。
     const controller = new AbortController();
     active.current = controller;
@@ -118,7 +123,26 @@ export default function GenerateScreen() {
     }
   };
 
-  const canGenerate = !!image && !!selectedStyle && !loading && !picking;
+  const requestPhotoConsent = () => {
+    if (!focused.current || !image || !selectedStyle || active.current || picking || pendingConsent.current) return;
+    pendingConsent.current = { image, styleId: selectedStyle.id, strength };
+    setConsentVisible(true);
+  };
+
+  const cancelPhotoConsent = () => {
+    pendingConsent.current = null;
+    setConsentVisible(false);
+  };
+
+  const confirmPhotoConsent = () => {
+    const consent = pendingConsent.current;
+    cancelPhotoConsent();
+    if (!consent || !focused.current || consent.image !== image ||
+      consent.styleId !== selectedStyle?.id || consent.strength !== strength) return;
+    void handleGenerate();
+  };
+
+  const canGenerate = !!image && !!selectedStyle && !loading && !picking && !consentVisible;
   const action = !selectedStyle ? 'Choose a design first' : exhausted
     ? 'View portrait packs' : `Create · ${selectedStyle.label}`;
 
@@ -179,13 +203,13 @@ export default function GenerateScreen() {
             `${balance.credits} credits left · 1 credit per portrait`}</Text>}
           <TouchableOpacity
             style={[styles.generateBtn, !canGenerate && styles.generateBtnDisabled]}
-            onPress={exhausted ? openPaywall : handleGenerate}
+            onPress={exhausted ? openPaywall : requestPhotoConsent}
             disabled={!canGenerate}
             accessibilityRole="button"
           >
             <Text style={canGenerate ? styles.generateText : styles.generateTextDisabled}>{action}</Text>
           </TouchableOpacity>
-          <Text style={styles.freeCount}>Creating a portrait sends your photo through our server to Volcengine for AI processing.</Text>
+          <Text style={styles.freeCount}>You’ll be asked to allow sending your photo to Volcengine for AI processing before each portrait.</Text>
           {!exhausted && (
             <TouchableOpacity accessibilityRole="button" style={styles.creditsLink} onPress={openPaywall}>
               <Text style={styles.creditsLinkText}>Get portrait packs</Text>
@@ -194,6 +218,23 @@ export default function GenerateScreen() {
         </>
       )}
 
+      <Modal visible={consentVisible} transparent animationType="fade" onRequestClose={cancelPhotoConsent}>
+        <View style={styles.consentBackdrop}>
+          <View style={styles.consentCard} accessibilityViewIsModal>
+            <ScrollView contentContainerStyle={styles.consentContent} bounces={false}>
+              <Text style={styles.consentTitle} accessibilityRole="header">Allow photo sharing?</Text>
+              <Text style={styles.consentText}>Your selected photo will be uploaded to our server and then sent to Volcengine, a third-party AI provider, to generate your portrait.</Text>
+              <Text style={styles.consentText}>Only share photos you have permission to use. Avoid photos containing identifiable people. Cancel to continue without uploading your photo or using a credit.</Text>
+              <TouchableOpacity style={styles.generateBtn} accessibilityRole="button" accessibilityLabel="Allow photo sharing and create portrait" onPress={confirmPhotoConsent}>
+                <Text style={styles.generateText}>Allow &amp; create</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.consentCancel} accessibilityRole="button" onPress={cancelPhotoConsent}>
+                <Text style={styles.creditsLinkText}>Cancel</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
       <LoadingOverlay visible={loading} status={status} onCancel={status === 'saving' ? undefined : handleCancel} />
       <Paywall visible={showPaywall} onClose={closePaywall} />
     </ScrollView>
@@ -224,4 +265,10 @@ const styles = StyleSheet.create({
   generateBtnDisabled: { backgroundColor: Colors.border },
   generateText: { color: Colors.background, fontSize: FontSize.lg, fontWeight: '700' },
   generateTextDisabled: { color: Colors.textMuted, fontSize: FontSize.lg, fontWeight: '600' },
+  consentBackdrop: { flex: 1, backgroundColor: 'rgba(41,29,25,0.55)', justifyContent: 'center', alignItems: 'center', padding: Spacing.lg },
+  consentCard: { width: '100%', maxWidth: 420, maxHeight: '90%', backgroundColor: Colors.background, borderRadius: Radius.xl },
+  consentContent: { padding: Spacing.xl, gap: Spacing.md },
+  consentTitle: { fontSize: FontSize.xl, color: Colors.text, fontWeight: '700' },
+  consentText: { fontSize: FontSize.md, color: Colors.textSecondary, lineHeight: 22 },
+  consentCancel: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
 });
